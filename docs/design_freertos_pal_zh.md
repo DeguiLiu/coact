@@ -1,15 +1,10 @@
 # FreeRTOS PAL 移植设计（稳定版基线）
 
-> 日期：2026-11-02
-> 状态：阶段 P1（核心 PAL）与 P2（host 契约测试）已实现；P3 板级 bring-up 与 P4 双版本 CI 未做
-> coact 基线：`73fe452`（0.6.0）
-> FreeRTOS 基线：LTS 202411.00 / Kernel V11.1.0（202406-LTS）
-> 兼容验证：Kernel V11.3.3（2026-10-30，最新稳定补丁线）
-> 范围：新增 `coact::pal::FreeRtos`；不修改事件模型、AO、HSM、staging、pool 的语义
+coact 的核心已经按编译期 `PalT` 模板化，RT-Thread 只通过 PAL 接触内核，因此 FreeRTOS 移植不需要改核心架构，新增一个 `coact::pal::FreeRtos` 即可，事件模型、AO、HSM、staging、pool 的语义都不动。
 
-## 结论先行
+基线信息：设计日期 2026-11-02，coact 基线 `73fe452`（0.6.0）；FreeRTOS 产品基线为 LTS 202411.00 / Kernel V11.1.0（202406-LTS），另在 Kernel V11.3.3（2026-10-30，最新稳定补丁线）上做兼容验证。当前状态：P1（核心 PAL）与 P2（host 契约测试）已实现，P3 板级 bring-up 与 P4 双版本 CI 未做，实现与实测证据见第 13 节。
 
-coact 的核心已经按编译期 `PalT` 模板化，RT-Thread 只通过 PAL 接触内核，因此 FreeRTOS 移植不需要改核心架构，新增一个 PAL 即可。
+## 工作量与风险
 
 工作量分三档：
 
@@ -416,9 +411,7 @@ int main()
 | `INCLUDE_vTaskPrioritySet` | `1` | `register_current_task()` 把逻辑优先级映射到原生优先级；缺失时无法满足优先级契约 |
 | `INCLUDE_xTaskGetCurrentTaskHandle` | `1`（默认） | `in_dispatcher_thread()` |
 | `INCLUDE_vTaskSuspend` | `1` | `xSemaphoreTake(..., portMAX_DELAY)` 与 `vTaskSuspend(NULL)` 才是永久阻塞；`vTaskDelay(portMAX_DELAY)` 仍不是 |
-| `INCLUDE_vTaskDelay` | `1` | `sleep_us()` |
 | `INCLUDE_xTaskGetSchedulerState` | `1` | `start_dispatcher()` 拒绝调度器启动前的调用 |
-| `INCLUDE_xTaskGetCurrentTaskHandle` | `1` | 上下文表键与 dispatcher 身份比较 |
 | `INCLUDE_vTaskDelete` | `1` | dispatcher 退出后删除自身 TCB |
 | `configTICK_TYPE_WIDTH_IN_BITS` | `TICK_TYPE_WIDTH_32_BITS`（旧配置可用 `configUSE_16_BIT_TICKS=0`） | 32 位 tick；16 位不满足老化/超时 |
 | `configMAX_PRIORITIES` | 至少 `3`（idle、生产者、dispatcher），建议 `>= 8` | dispatcher 与生产者优先级 |

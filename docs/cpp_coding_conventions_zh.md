@@ -1,6 +1,6 @@
-# coact C++ 编码规约（中文版）
+# coact C++ 编码规约
 
-本文档是 coact 仓库 C++ 代码的完整编码规约，视角是**现代 C++17**——不是从 C/MISRA 移植过来的 C-with-classes，而是编译期确定、零拷贝、低分支、静态多态优先的 C++17 表达。目标读者：在本仓库编写或评审 C++ 代码的工程师与自动化审查代理。每条规约均写成可判定形式——评审时对每条回答"是/否"即可，不存在模糊表述。代码落点标注到文件与类名/函数名，不标注行号（行号随重构漂移）。
+这份规约回答一个问题：在 coact 仓库里写 C++，什么能写、什么不能写、为什么。它不是从 C/MISRA 移植来的 C-with-classes 清单，而是围绕四个目标组织的 C++17 写法：编译期确定、零拷贝、低分支、静态多态优先。每条规约都写成可判定形式，评审时回答"是/否"即可；代码落点标注到文件与类名/函数名，不标行号（行号随重构漂移）。
 
 规约来源分两层：
 
@@ -9,7 +9,15 @@
 
 适用范围：`include/coact/`、`examples/`、`src/`、`test/` 下全部 C++ 代码。PAL 的 RT-Thread 适配层确实内含少量 C 接口（rt_kprintf 等），这些只在 6.3"平台适配层注意"小节收口；正文全部是 C++17 规约。
 
-红线速查（详见各章）：禁止异常；禁止 `new/delete` 运行期堆分配（业务代码零堆）；禁止裸 `int/long/char`；禁止裸 `enum` 与 `#define` 常量；禁止裸指针代替引用/句柄（原始内存槽位除外，且须 launder 护住）；禁止动态分配池 / 工厂模式 / 过度抽象层；禁止跨 AO 共享可变状态；禁止 Dispatcher 上下文自提交会话级广播；禁止非平凡类型 placement new 进复用内存；禁止固定 sleep 排空；禁止为用而用任何 C++17 特性；三个相似才抽基类；组合优先于继承，静态多态优先于运行时多态。
+红线速查（详见各章）：
+
+- 禁止异常；禁止 `new/delete` 运行期堆分配，业务代码零堆。
+- 禁止裸 `int/long/char`、裸 `enum`、`#define` 常量。
+- 禁止裸指针代替引用/句柄（原始内存槽位除外，且须 launder 护住）。
+- 禁止动态分配池、工厂模式、过度抽象层；三个相似才抽基类。
+- 禁止跨 AO 共享可变状态；禁止 Dispatcher 上下文自提交会话级广播。
+- 禁止非平凡类型 placement new 进复用内存；禁止固定 sleep 排空。
+- 禁止为用而用任何 C++17 特性；组合优先于继承，静态多态优先于运行时多态。
 
 ## 1. 总则
 
@@ -58,14 +66,14 @@
 
 MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表达：
 
-- 单语句也必须 `{}`——brace-init 与花括号纪律在 C++ 里同样防 dangling-else。
+- 单语句也必须 `{}`：brace-init 与花括号纪律在 C++ 里同样防 dangling-else。
   - 落点：全仓库一致；如 `if (nullptr != e) { ... }` 的每个分支。
 - **禁 `goto`**：控制流跳转由 RAII（析构保证清理）、HSM 拓扑（转移表）和提前 return 承担。
 - **禁递归**：组合/树遍历用编译期固定深度或展平循环（见 5.14）。
-- `switch` 必须 `default` 或穷举 + 兜底返回——编译器对 `enum class` 的穷举警告配合使用。
+- `switch` 必须 `default` 或穷举 + 兜底返回：编译器对 `enum class` 的穷举警告配合使用。
   - 落点：`session_state_name` 显式 `default:`；`recfg_stage_name` 穷举后 `return "?"`。
 - 手工配对释放（malloc/free、lock/unlock 的裸调用）**整体被 RAII 取代**：成对操作包成 guard 对象，任意退出路径（含提前 return）自动配对。
-  - 落点：`BypassGuard`（RAII 装饰器，进入置 `cache_bypass`、析构 resync——"an early return cannot skip the resync"）；框架层 `CriticalSection::Token`（queue.hpp `BoundedMpscQueue::try_push_observed` 中临界区 token 的取用即释放模型）。
+  - 落点：`BypassGuard`（RAII 装饰器，进入置 `cache_bypass`、析构 resync："an early return cannot skip the resync"）；框架层 `CriticalSection::Token`（queue.hpp `BoundedMpscQueue::try_push_observed` 中临界区 token 的取用即释放模型）。
 
 ### 2.3 内存策略：编译期确定、运行期零堆
 
@@ -82,17 +90,17 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - **placement new 仅用于平凡可析构类型**，且必须由 `static_assert(std::is_trivially_destructible<...>)` 或 `is_trivially_copyable` 在定义处护住；读侧必须经 `std::launder` 重建指针-对象关系（C++17 对象模型要求）。
   - 落点（写侧）：
-    - `DdrCtx::write`——`::new (static_cast<void*>(slot_mem)) FrameStamp{...}`：DDR 槽位内直接构造 DMA 描述符式头部，无临时对象无拷贝；
-    - `WorkerBase::submit`——`::new (static_cast<void*>(&slots[head])) Job(j)`：worker 环形槽位原地构造；
-    - `AddrCache::store`——`::new (static_cast<void*>(&rec)) AddrRecord{...}`；
-    - 框架层 `EventPool`（pool.hpp）——`::new (block) Event{...}` 与 `alloc_typed` 的 `::new (block) Layout{}` / payload 构造。
+    - `DdrCtx::write`：`::new (static_cast<void*>(slot_mem)) FrameStamp{...}`：DDR 槽位内直接构造 DMA 描述符式头部，无临时对象无拷贝；
+    - `WorkerBase::submit`：`::new (static_cast<void*>(&slots[head])) Job(j)`：worker 环形槽位原地构造；
+    - `AddrCache::store`：`::new (static_cast<void*>(&rec)) AddrRecord{...}`；
+    - 框架层 `EventPool`（pool.hpp）：`::new (block) Event{...}` 与 `alloc_typed` 的 `::new (block) Layout{}` / payload 构造。
   - 落点（读侧）：`DdrCtx::read` 与 `WorkerBase::run` 中 `*std::launder(reinterpret_cast<const ...*>(slot))`。
-- **零拷贝**：placement new 是"目的地构造"的唯一手段——对象生命周期直接开始在池块/DDR 槽/缓存槽的内存上，无临时对象、无拷贝。配合 `std::launder` 读侧，构成 C++17 对象模型下的完整零拷贝通道。
+- **零拷贝**：placement new 是"目的地构造"的唯一手段：对象生命周期直接开始在池块/DDR 槽/缓存槽的内存上，无临时对象、无拷贝。配合 `std::launder` 读侧，构成 C++17 对象模型下的完整零拷贝通道。
 - 跨模块边界或进入池/DDR 内存的每个结构体，必须在**定义处**用 `static_assert` 声明 ABI/布局契约：`is_standard_layout` + `is_trivially_copyable` + `is_nothrow_move_constructible`。
   - 落点：`FrameStamp`、`FrameGeometry`、`IoMeta`、`VideoPathMirror`、`VideoCtx`、`VideoPackCtx` 各自紧跟定义的 `static_assert` 块（"Every struct that crosses a module boundary ... is constrained HERE"）。
 - **`std::byte` + `alignas` 是原始内存的正字标记**：未构造的原始存储用 `std::byte` 数组（不是 `char`/`uint8_t`），并在存储类型上 `alignas(alignof(T))`；访问一律经 placement new + launder 桥，不经裸类型双关。
   - 落点：框架层 `SlotStorage<T>`（queue.hpp，`alignas(alignof(T)) std::byte bytes[sizeof(T)]` + `slot_ptr` launder 访问器）；`Expected<V,E>::Storage`（expected.hpp，同构）；`EventBlockLayout` 的 `alignas(PayloadAlign) std::byte payload[PayloadBytes]`（pool.hpp）。
-- **move 语义即所有权语言**：跨线程/跨窗口交接用 `T&&` + `std::move`（框架层 `BoundedMpscQueue::try_push_observed(T&&)`——payload 只在容量确认后 move 一次，"A failed push does NOT consume the caller's value"）；"取旧+置新"一体语义用 `std::exchange`（见 5.6）。对象必须 `is_nothrow_move_constructible` 才允许进这些通道（框架层 `Expected` 对 `V` 的构造前置断言即此纪律）。
+- **move 语义即所有权语言**：跨线程/跨窗口交接用 `T&&` + `std::move`（框架层 `BoundedMpscQueue::try_push_observed(T&&)`：payload 只在容量确认后 move 一次，"A failed push does NOT consume the caller's value"）；"取旧+置新"一体语义用 `std::exchange`（见 5.6）。对象必须 `is_nothrow_move_constructible` 才允许进这些通道（框架层 `Expected` 对 `V` 的构造前置断言即此纪律）。
 
 ## 3. 线程与并发
 
@@ -109,7 +117,7 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - 锁层级 **L1 Singleton → L2 Context → L3 Device**，禁止反向获取。
 - **最弱足够原则**：若数据已被互斥机制（单 Dispatcher 线程序列化、AO 队列、单写者）覆盖，**不加锁**，且必须写注释论证为什么不需要锁。
-  - 落点：`DdrCtx` 定义处注释——"Because the coact Dispatcher is single-threaded, all node actions run serially, so these accesses need no lock"；main 中 `Single DDR owner ... serialized), so no lock, no blackboard`。
+  - 落点：`DdrCtx` 定义处注释："Because the coact Dispatcher is single-threaded, all node actions run serially, so these accesses need no lock"；main 中 `Single DDR owner ... serialized), so no lock, no blackboard`。
 - 模拟硬件寄存器的全局（`g_zoom` / `g_sel` / `g_wrape`）允许存在，但必须**单写者**（一个 AO action 写）+ 同 Dispatcher 线程读 + 变更经事件传播，并写明它不是黑板。黑板（多生产者 + 轮询消费者）仅在多传感器融合类需求下允许。
   - 落点："WHY THIS IS NOT A BLACKBOARD" 注释块。
 - 跨线程枚举/标志用 `std::atomic` 且必须断言 `is_always_lock_free`（libatomic 回退是隐藏的锁/堆依赖，构建期必须失败）。
@@ -171,11 +179,11 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - **何时用**：同一模板需要按编译期条件实例化不同路径，且不需要的那条路径根本不该被实例化（依赖不存在、或想消除运行期分支）。
 - **红线**：禁止用 `if constexpr` 包裹恒真/恒假条件来"预留未来分支"（除注释明示的示范代码）；运行期才知道的条件必须用普通 `if`。
-- **落点**：`QuiescePolicy<HasIdleIrq>::quiesce`——有中断源实例化 `EventQuiesce`，无中断源实例化 `PollQuiesce`（"the poll loop code is not even instantiated"）；`EventPool` 内 `if constexpr (detail::is_single_core_pool_profile_v<Profile>)`（pool.hpp）按 Profile 分流单核/SMP 实现；`pal_rtthread.hpp` 的 tick 换算按 `RT_TICK_PER_SECOND` 分流。
+- **落点**：`QuiescePolicy<HasIdleIrq>::quiesce`：有中断源实例化 `EventQuiesce`，无中断源实例化 `PollQuiesce`（"the poll loop code is not even instantiated"）；`EventPool` 内 `if constexpr (detail::is_single_core_pool_profile_v<Profile>)`（pool.hpp）按 Profile 分流单核/SMP 实现；`pal_rtthread.hpp` 的 tick 换算按 `RT_TICK_PER_SECOND` 分流。
 
 ### 5.2 `constexpr` / `inline constexpr`
 
-- **何时用**：模式表、命令表、调参常量、枚举名表——所有"数据即契约"的常量集合（`enum class` + `constexpr` 表共同取代 `#define` 常量）。头文件内表用 `inline constexpr` 避免 ODR。编译期确定的值一旦被 `static_assert` 或模板消费，即锁进二进制。
+- **何时用**：模式表、命令表、调参常量、枚举名表：所有"数据即契约"的常量集合（`enum class` + `constexpr` 表共同取代 `#define` 常量）。头文件内表用 `inline constexpr` 避免 ODR。编译期确定的值一旦被 `static_assert` 或模板消费，即锁进二进制。
 - **红线**：不为 constexpr 而 constexpr（运行期才确定的值就用普通变量）；禁止把大表写成 constexpr 但从未被编译期消费（如 static_assert 或模板）又声称收益。
 - **落点**：`kProductModes` / `kCaliModes`（模式表）、`kIrscCmdSequence`（启动命令表，"order IS the contract"）、`kIrscDoneTable`、`kLat`、`kSigNames`、`inline constexpr bool kFmtHasIdleIrq`（硬件能力开关）；框架层 `inline constexpr uint16_t kReclaimBatchCap`（pool.hpp）、`reclaimer_pool_capacity()`（constexpr 函数）、`kMaxAo`（config.hpp）。
 
@@ -195,14 +203,14 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - **何时用**：
   - `[[nodiscard]]`：返回值承载错误/所有权/关键结果的函数（忽略即 bug）；整个错误类型可直接 `class [[nodiscard]] Expected final`（框架层先例）；
-  - `noexcept`：不抛函数（move、纯查询、guard、静态策略）——本仓库禁异常，`noexcept` 是接口契约而非优化提示；
+  - `noexcept`：不抛函数（move、纯查询、guard、静态策略）：本仓库禁异常，`noexcept` 是接口契约而非优化提示；
   - `explicit`：单参构造与转换运算符（`explicit operator bool()` 让"有值"判断不会静默变 int）。
 - **红线**：不整文件机械标注；`[[nodiscard]]` 用于"忽略它必然是错"的场景。
 - **落点**：`class [[nodiscard]] Expected final`（expected.hpp，整类标注）；`[[nodiscard]] constexpr bool magx_supported(...)`、`FrameGeometry::bytes_per_frame`、`select_cmd`、`VideoCtx::mirror_of`、`AddrCache::query`；`explicit operator bool()`（AddrCache 与 Expected）；`explicit BypassGuard(PeriphRegCache&)`；`noexcept` 遍布 policy/guard/静态钩子。
 
 ### 5.6 `std::exchange`
 
-- **何时用**：仅当需要**"取旧值 + 置新值"一体的原子语义交接**——即旧值确实被消费（移走、打印、作为提交值），且置新值是交接的一部分。所有权跨窗口移动（AO ctx 槽位 → 出向事件）是典型场景。
+- **何时用**：仅当需要**"取旧值 + 置新值"一体的原子语义交接**：即旧值确实被消费（移走、打印、作为提交值），且置新值是交接的一部分。所有权跨窗口移动（AO ctx 槽位 → 出向事件）是典型场景。
 - **红线**：单纯赋值不得硬改成 `std::exchange`；不消费返回值时写 `static_cast<void>(std::exchange(...))` 并保留注释，证明旧值曾被有意丢弃。
 - **落点**：`const uint16_t count = std::exchange(count_, 0U)` + `const uint16_t write_index = std::exchange(write_index_, 0U)`（`SingleCoreCriticalRing::~SingleCoreCriticalRing`，queue.hpp，取走旧计数并归零）；`(void)std::exchange(has_value_, false)`（`Expected<V,E>::Storage::destroy_value`，expected.hpp，弃旧值的规范写法）。
 
@@ -216,7 +224,7 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - **何时用**：跨线程/跨槽位交接对象时以 `T&&` 参数 + `std::move` 表达"源从此失效"；失败路径不得消费调用者的值（先查容量再 move）。
 - **红线**：move 后的源对象禁止再读（源即已交接）；禁止对 const 对象强行 `const_cast` 后 move；复制成本可忽略的标量/描述符不必 move（过度 move 与漏 move 同罪）。
-- **落点**：`BoundedMpscQueue::try_push_observed(T&&)` + `::new (slot) T(std::move(v))`（queue.hpp，容量确认后才 move）；`Expected` 的 move 构造/赋值（expected.hpp，move-only payload 的正字标记——拷贝被 `= delete`）。
+- **落点**：`BoundedMpscQueue::try_push_observed(T&&)` + `::new (slot) T(std::move(v))`（queue.hpp，容量确认后才 move）；`Expected` 的 move 构造/赋值（expected.hpp，move-only payload 的正字标记：拷贝被 `= delete`）。
 
 ### 5.9 特性使用总红线
 
@@ -241,7 +249,7 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 ### 5.12 策略（Policy，算法族参数化）
 
-- **准入**：同一算法骨架 × 可替换的无状态算法，策略是**只有静态 `apply()`（或等价静态方法）的无状态 struct**——`std::allocator` / `std::hash` 的定制点风格。
+- **准入**：同一算法骨架 × 可替换的无状态算法，策略是**只有静态 `apply()`（或等价静态方法）的无状态 struct**：`std::allocator` / `std::hash` 的定制点风格。
 - **红线**：策略禁止携带状态（有状态策略改用 CRTP 或独立类）；策略方法必须 `noexcept`（可 `constexpr`）。
 - **落点**：`LowGainPolicy::apply` / `HighGainPolicy::apply` + `GainNodeBase<Policy>`（`using LowGainNode = GainNodeBase<LowGainPolicy>`）；`EnhancePolicy` / `TempPolicy` + `FusedNodeBase<Policy>`；`EventQuiesce::wait` / `PollQuiesce::wait` + `QuiescePolicy<HasIdleIrq>` 门面；`StaleFraming::frame` / `AlignedFraming::frame`。
 
@@ -249,13 +257,13 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 
 - **准入**：(a) 操作需要携带自身身份/参数延迟投递执行；或 (b) 操作序列的**顺序本身是契约**，必须以数据表形式固化可审。
 - **红线**：命令对象必须自包含（自带 tag/参数，不依赖调用点上下文）；禁止把命令表当成变相 if 链（每个命令一个几乎相同的 handler）。
-- **落点**：`IrscCmd`（step + tag + `stamp(Layout&)` 把身份写进事件块）+ `constexpr IrscCmd kIrscCmdSequence[]`（init → start → ctrl → output_enable，"order IS the contract"）；完成姿态表 `IrscDoneStep kIrscDoneTable[]` + `irsc_done_action_of(step)`（"the table, not an if-chain, is the driver's semantics"——表驱动取代 if 链是正面示例）。
+- **落点**：`IrscCmd`（step + tag + `stamp(Layout&)` 把身份写进事件块）+ `constexpr IrscCmd kIrscCmdSequence[]`（init → start → ctrl → output_enable，"order IS the contract"）；完成姿态表 `IrscDoneStep kIrscDoneTable[]` + `irsc_done_action_of(step)`（"the table, not an if-chain, is the driver's semantics"：表驱动取代 if 链是正面示例）。
 
 ### 5.14 组合（树形结构传播）
 
 - **准入**：需要向固定成员集合传播同一操作（init/deinit/状态广播）。
-- **红线**：**编译期固定成员、禁递归**——组合被展平为固定数组的普通循环（demo 明确"flattened to plain iteration (no recursion; the tree has exactly two levels)"）；成员集合运行期不可变。
-- **落点**：`SessionEventComposite`——固定 `TargetId targets[kMaxTargets]` 数组，boot 期 `add` 一次，之后 `publish()` 顺序迭代广播（每个观察者经自身 AO 队列序列化，无需锁）；init 正向 / deinit 逆向的顺序契约另见 `VideoFsmNode::on_init`（正序循环）与 `on_deinit`（`for (int8_t i = count-1; i >= 0; --i)` 逆序循环）。
+- **红线**：**编译期固定成员、禁递归**：组合被展平为固定数组的普通循环（demo 明确"flattened to plain iteration (no recursion; the tree has exactly two levels)"）；成员集合运行期不可变。
+- **落点**：`SessionEventComposite`：固定 `TargetId targets[kMaxTargets]` 数组，boot 期 `add` 一次，之后 `publish()` 顺序迭代广播（每个观察者经自身 AO 队列序列化，无需锁）；init 正向 / deinit 逆向的顺序契约另见 `VideoFsmNode::on_init`（正序循环）与 `on_deinit`（`for (int8_t i = count-1; i >= 0; --i)` 逆序循环）。
 
 ### 5.15 模式选择决策表
 
@@ -266,10 +274,10 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 | 需要**延迟到别的线程/状态执行** | — | — | 是（`IrscCmd`） | — |
 | **顺序本身是契约**、要以数据表审计 | — | — | 是（`kIrscCmdSequence`） | — |
 | 需要向**固定集合**广播/传播（init/deinit） | — | — | — | 是（`SessionEventComposite`） |
-| 需要 vtable 运行期多态 | 否——用 CRTP | 否——用 Policy | — | — |
-| 需要"is-a"类层次继承 | 否——组合 + 钩子代替 | — | — | — |
+| 需要 vtable 运行期多态 | 否，用 CRTP | 否，用 Policy | — | — |
+| 需要"is-a"类层次继承 | 否，组合 + 钩子代替 | — | — | — |
 
-两条总序：**静态多态（CRTP/Policy）优先于运行时多态（vtable）；组合优先于继承**——继承只出现在 CRTP 的"骨架 + 钩子"形态里，且基类不持有派生专属状态。
+两条总序：**静态多态（CRTP/Policy）优先于运行时多态（vtable）；组合优先于继承**：继承只出现在 CRTP 的"骨架 + 钩子"形态里，且基类不持有派生专属状态。
 
 无法对号入座时：先写两个直接的普通函数/struct，等第三个相似实例出现再回到本表。
 
@@ -287,14 +295,14 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
   - 信号枚举 `Sig::kXxx`；事件数 `LogEvt` 与 `Sig` 分开命名；
   - guard 函数名回答是/否问题（`irsc_session_open`、`cmd_is_pic`、`at_quiesce`）；action 函数 `onXxx` / `rcEnterXxx` 前缀分层。
 - **RAII 装饰器**：成对操作（进入/退出必须同时发生）包成 guard 对象，拷贝/赋值 `= delete`；显式 `start/stop`、`init/deinit` 生命周期用于跨事件边界的长寿命资源（配对语义写头注释，见 3.3 drain-on-stop）。
-  - 落点：`BypassGuard`（进入置 `cache_bypass`，任意退出路径 resync——"an early return cannot skip the resync"）；框架层 `CriticalSection::Token`（queue.hpp，临界区进入即取 token、作用域结束即释放）。
+  - 落点：`BypassGuard`（进入置 `cache_bypass`，任意退出路径 resync："an early return cannot skip the resync"）；框架层 `CriticalSection::Token`（queue.hpp，临界区进入即取 token、作用域结束即释放）。
 
 ### 6.2 错误处理：`Expected` 与错误码
 
 - **禁用异常**（`RT_ASSERT` 同禁，断言只用于框架内部不变量）。错误用值语义返回：
   - 简单场景：bool / 错误码枚举（`enum class InitError : uint8_t`，pal_rtthread.hpp / config.hpp）；
-  - 值或错误二选一：`coact::Expected<V, E>`（include/coact/expected.hpp）——`[[nodiscard]]` 整类标注、`success(V&&)/error(E)` 工厂、`Expected<void,E>` 特化、支持 move-only `V`、固定内联存储（no exceptions, no heap）。
-  - 落点：`AddrCache::query(uint32_t&)` 返回 bool（出参携带值——旧 API 风格，新代码优先 Expected）；`magx_supported` 返回 bool；`QueueResult` 融合结果（config.hpp，push 成败 + 队列水位一次返回，免二次进临界区）。
+  - 值或错误二选一：`coact::Expected<V, E>`（include/coact/expected.hpp）：`[[nodiscard]]` 整类标注、`success(V&&)/error(E)` 工厂、`Expected<void,E>` 特化、支持 move-only `V`、固定内联存储（no exceptions, no heap）。
+  - 落点：`AddrCache::query(uint32_t&)` 返回 bool（出参携带值：旧 API 风格，新代码优先 Expected）；`magx_supported` 返回 bool；`QueueResult` 融合结果（config.hpp，push 成败 + 队列水位一次返回，免二次进临界区）。
 - 错误路径不得静默：返回值被消费或被计数（reject 弧计数器、`rejected_count()`），无"丢弃返回值且无注释"的调用点。
 
 ### 6.3 平台适配层注意（PAL 边界收口）
@@ -432,4 +440,3 @@ MISRA C:2012 在本仓库不再逐条适用；它的精神已翻译成 C++17 表
 | 主线程发起会话广播 | `request_recfg` lambda 注释 | Dispatcher 上下文自提交会丢唤醒 |
 | 自验证退出码 | `examples/msh_monitor_demo.cpp` verification 块 | ctest 可门控的 PASS/FAIL |
 
-（完）

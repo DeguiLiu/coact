@@ -1,13 +1,13 @@
 # coact 实现契约（Interface Contract）v0.8.1
 
-本文档是 coact 的接口契约，描述模块边界、公开签名、语义、不变量与所有权规则。文档版本与 `CMakeLists.txt` 中的 `project(coact VERSION 0.8.1)` 以及 `v0.8.1` tag 一致；`coact::coro` 子系统另有自己的 `coro/version.hpp`。文中所有路径均为**仓库相对路径**；示例与测试命令在任意检出上均可执行。
+这是 coact 的接口契约：每个模块的公开签名、语义、不变量和所有权规则。写业务代码时查"这个接口怎么用、失败返回什么"，评审时查"这条不变量有没有被破坏"，都以本文为准。版本与 `CMakeLists.txt` 中的 `project(coact VERSION 0.8.1)` 以及 `v0.8.1` tag 一致；`coact::coro` 子系统有自己的 `coro/version.hpp`。文中路径均为仓库相对路径，示例与测试命令在任意检出上可执行。
 
-读者可先读 `README.md` 与 `docs/why_cpp17_embedded_zh.md` 建立使用视图，再回到本文核对契约细节。本文中的签名以当前 `include/coact/` 下的实现为准；凡与本机代码不一致之处，以代码为准。
+第一次接触 coact 的读者不必通读：先看仓库根目录的 `README_zh.md` 和 [why_cpp17_embedded_zh.md](why_cpp17_embedded_zh.md) 建立整体印象，需要核对某个接口时再按第 3 节的模块编号跳进来。签名以当前 `include/coact/` 下的实现为准；本文与代码不一致时，以代码为准并更新本文。
 
 ## 0. 纪律与代码来源
 
 - 项目许可证：**MIT**。新增文件必须带 `// SPDX-License-Identifier: MIT` 头注释。
-- 语言：**C++17**。构建强制关闭异常与 RTTI（见 §2 的严格编译选项），代码不得依赖异常与 RTTI。
+- 语言：**C++17**。构建强制关闭异常与 RTTI（见第 2 节的严格编译选项），代码不得依赖异常与 RTTI。
 - 第三方复用与许可：本仓库复用了若干第三方 MIT 许可的组件与设计思路（事件池的定步长空闲链表、引用计数事件、单执行权活动对象与批处理派发循环等）。这些组件的版权归属与来源文件标注在各源文件头部；再分发时必须保留原 MIT 版权文本并保持来源标注，供合规回溯。派生实现须按 coact API 重新表达，项目整体仍以 MIT 发布。
 - 编码风格：Allman 大括号、4 空格缩进、120 列上限、无 `goto`、核心运行时路径无动态分配；错误用返回值或 `Expected` 表达，不抛异常。
 - 头文件统一 `#pragma once`，公共头放 `include/coact/`。
@@ -125,7 +125,7 @@ graph TD
     diag --> event
 ```
 
-依赖规则：模块只 `#include` 自身与图中列出的下游模块头文件。回调函数指针类型**不带** `noexcept` 限定（`CriticalSection`、`PoolRecord::reclaim`、`StateDef` / `TransitionDef` 的函数指针均如此）——C++17 下 `noexcept` 不是函数指针类型的一部分，写出会造成类型不匹配。
+依赖规则：模块只 `#include` 自身与图中列出的下游模块头文件。回调函数指针类型**不带** `noexcept` 限定（`CriticalSection`、`PoolRecord::reclaim`、`StateDef` / `TransitionDef` 的函数指针均如此）：C++17 下 `noexcept` 不是函数指针类型的一部分，写出会造成类型不匹配。
 
 ## 2. 构建与测试
 
@@ -255,7 +255,7 @@ public:
 
 ### 3.3 queue / spsc_ring（队列后端，L2）
 
-`CriticalSection` 由 `pal.hpp` 定义：`{ void* ctx; Token (*save)(void*); void (*restore)(void*, Token); }`，`Token == uintptr_t`。与旧契约不同，hook 现携带 `ctx`。
+`CriticalSection` 由 `pal.hpp` 定义：`{ void* ctx; Token (*save)(void*); void (*restore)(void*, Token); }`，`Token == uintptr_t`。每个 hook 都携带调用方注入的 `ctx`。
 
 ```cpp
 template <typename T, uint16_t Capacity>
@@ -387,7 +387,7 @@ class MergeCell {
 
 - 策略是 caller-owned context + 单个 const 函数表，无闭包、无动态表。
 - `MergeCell` 持有**一个已投递、引用计数的事件**，状态迁移全为 `std::atomic` CAS，失败立即返回 `false` 不自旋。生产者先 `try_publish` 放入新事件，或对已发布事件 `try_acquire_merge` 后改写 payload 并 `release_merge`；消费者 `take_owning` 取得 owning handle，`event_gc` 一次后 `release_empty`。
-- **当前 coordinator 未接入 merge**：`submit_internal` 在 M4 后无视 `pr.try_merge`，直接落入 staging（代码注释明确“v1 未实现 per-signal MergeCell 注册表”）。因此 `SubmitDisposition::Merged` 至今不由提交路径产生；`MergeCell` 与 `PolicyOps::merge` 为已就绪、可按板级接入的组件。此为对照当前代码的更正。
+- **当前 coordinator 未接入 merge**：`submit_internal` 在 M4 后无视 `pr.try_merge`，直接落入 staging（代码注释明确“v1 未实现 per-signal MergeCell 注册表”）。因此 `SubmitDisposition::Merged` 至今不由提交路径产生；`MergeCell` 与 `PolicyOps::merge` 为已就绪、可按板级接入的组件。
 
 ### 3.6 ao / static_ao（活动对象，L3）
 
@@ -564,7 +564,7 @@ public:
 - **事件引用所有权**：`submit_from_task` / `try_submit_from_isr` 接管传入引用。staged：allocation reference 转交 staging，dispatcher 派发后 `event_gc`；direct：派发后立即消费；drop / merge：立即消费。调用方在提交返回后**不得**再访问事件。
 - direct 路径由 `Ao::dispatch_direct()` 内部持有 `RunningDirect` lease；派发完成后若 `pending>0`，经 `request_dispatcher_wake()` 决定是否 `signal_dispatcher_from_task`，与 dispatcher 的 arm-then-CAS 重试共同关闭“释放先于等待”窗口。
 - `Dispatcher` 单线程批循环：`begin_batch` -> 逐条 `dequeue_one(now)` -> `try_dispatch_slot` -> 批次结束 `reclaim.flush()`。queued 派发只用 `Ao::try_dispatch_queued()`；lease 忙时保留**一个** deferred slot，不减 pending、不释放事件，随后 `arm -> CAS 重试 -> PAL wait`。全部队列为空且无 deferred 时进入真正的阻塞等待 `wait_dispatcher(0)`（PAL 约定 0 == 永久），其余路径用有界的 `kBatchTimeoutMs` 等待。停机先 `close_admission()`，再在 `drain_queued_on_stop()` 中无派发地排空剩余事件，保证每事件恰好一次 pending 递减与一次引用释放；默认等待在途提交结束，Board Config 可定义 `kShutdownDrainTimeoutMs > 0`，超时后走 `fatal_assert`。回收器由 `Profile` 选择：`HostSmpProfile` -> `ReclaimBatcher`（每批池容量 `min(kBatchSizeMax, kMaxEventPools)`），`RttSingleCoreProfile` -> `ImmediateReclaimer`。
-- `Runtime` 三阶段：Phase 1 `bind` / `bind_at`（注册 AO，须在 `initialize` 前）；Phase 2 `initialize`（提交注册表，幂等，并对每个已绑定 AO 调用 `init_default()`；显式 `Ao::init()` 过的 AO 不会被重复初始化）；Phase 3 `start`（启动 Dispatcher 线程，`started_` 仅在 PAL 报告成功后才置位，失败返回 `false`）。`stop()` 请求停止并 join。**不存在 `run_dispatcher()` 公开方法**——Dispatcher 线程由 `start()` 经 PAL 启动（此为对旧契约的更正）。`Runtime` 显式使用 per-AO `BreakerBank<Config>`；coordinator / dispatcher 的默认 `BreakerRouterT` 仍是单个 `Breaker<Config>`，需要 per-AO 隔离时显式传入 Bank。
+- `Runtime` 三阶段：Phase 1 `bind` / `bind_at`（注册 AO，须在 `initialize` 前）；Phase 2 `initialize`（提交注册表，幂等，并对每个已绑定 AO 调用 `init_default()`；显式 `Ao::init()` 过的 AO 不会被重复初始化）；Phase 3 `start`（启动 Dispatcher 线程，`started_` 仅在 PAL 报告成功后才置位，失败返回 `false`）。`stop()` 请求停止并 join。**不存在 `run_dispatcher()` 公开方法**，Dispatcher 线程由 `start()` 经 PAL 启动。`Runtime` 显式使用 per-AO `BreakerBank<Config>`；coordinator / dispatcher 的默认 `BreakerRouterT` 仍是单个 `Breaker<Config>`，需要 per-AO 隔离时显式传入 Bank。
 - `PalT::template QueueBackend` 决定 staging 后端：`pal::Posix` -> `BoundedMpscQueue`（SMP），`pal::RtThread` -> `SingleCoreCriticalRing`（单核）。`Profile` 决定池与回收策略；RT-Thread 板传 `pal::RtThread::Profile`（即 `RttSingleCoreProfile`），默认 `HostSmpProfile` 保持 batched 回收。
 - `partition_watermark` 是 BSP 监督器唯一的队列视图：只返回某个分区的占用百分比，用于 `Monitor::sample_watermark` 与 `BreakerBank::broadcast_watermark`，不暴露队列本身，也不提供入队/出队通道。
 
@@ -578,12 +578,12 @@ public:
 
 ### 3.9 PAL（平台抽象，L0/平台层）
 
-- `CriticalSection`：`save` 掩中断/加锁并返回不透明 token，`restore` 复原；`make_critical_section(pal)` 从任意提供 `irq_save()` / `irq_restore()` 的 PAL 构造（RT-Thread 映射 `rt_hw_interrupt_disable/enable`，POSIX 为 no-op）。SMP 上共享池的批回收须改用 `make_spin_critical_section`，见 §3.1。
+- `CriticalSection`：`save` 掩中断/加锁并返回不透明 token，`restore` 复原；`make_critical_section(pal)` 从任意提供 `irq_save()` / `irq_restore()` 的 PAL 构造（RT-Thread 映射 `rt_hw_interrupt_disable/enable`，POSIX 为 no-op）。SMP 上共享池的批回收须改用 `make_spin_critical_section`，见 3.1 节。
 - `pal::ThreadEntry = void (*)(void* context)`；PAL 方法名（非虚、编译期解析）包括：`irq_save` / `irq_restore`、`current_context`、`monotonic_ns`、`clock_resolution_ns`、`wait_dispatcher`、`signal_dispatcher_from_task` / `signal_dispatcher_from_isr`、`start_dispatcher`、`join_dispatcher`、`watchdog_progress` / `set_watchdog_ops`、`set_dispatcher_stack_bytes`、`set_clock_ops`。
 - `pal::ClockOps`：`read_counter` 静态函数表 + `frequency_hz` + `counter_bits`，用于纳秒换算；RT tick 仍是阻塞等待与长超时的来源。
 - `pal::Posix`：`start_dispatcher` 返回 `void`；`QueueBackend = BoundedMpscQueue`；提供 pthread worker、condvar、`clock_gettime(CLOCK_MONOTONIC)` 及 SemOps/MutexOps/CondOps/ThreadOps/SoftIrqOps 家族。
 - `pal::RtThread`：静态 PAL，`QueueBackend = SingleCoreCriticalRing`，`Profile = RttSingleCoreProfile`。调用方提供 `RtThreadResources<StackBytes, ContextSlots, WorkerSlots>`（静态 TCB / stack / semaphore / ContextSlot 表），构造只保存引用，内核 API 全在 `initialize()`（任务上下文）调用；`initialize()` 与 `start_dispatcher()` 返回 `pal::InitError`（成功 == 枚举 0），二次启动或停机后再启动返回 `kAlreadyStarted`。要求单核（`SMP` 下 `#error`）。
-- `pal::FreeRtos`：静态 PAL，`QueueBackend = SingleCoreCriticalRing`，`Profile = RttSingleCoreProfile`。调用方提供 `FreeRtosResources<DispatcherStackBytes, ContextSlots, WorkerSlots, WorkerStackBytes>`；构造只保存引用，`initialize()` 在任务上下文创建信号量与常驻 worker，`start_dispatcher()` 再创建 dispatcher。临界区按上下文分支：任务 `taskENTER_CRITICAL`，ISR `portSET_INTERRUPT_MASK_FROM_ISR`，token 低位记录路径。dispatcher 身份是 PAL 实例成员（`in_dispatcher_thread()` 为实例方法），同一镜像可有多个 PAL 实例；`initialize` / `start_dispatcher` / `join_dispatcher` 必须由同一任务按序调用，不做内部同步。ThreadOps 使用常驻 worker，不删除或复用静态 TCB；`thread_join()` 在同一临界区内先清工作字段、最后发布空闲。SoftIrq 使用 SPSC ring + 计数信号量，`deinit` 前必须停掉生产者与消费者。`set_watchdog_ops()` 安装 BSP 的独立看门狗 kick 回调，`watchdog_progress()` 只负责调用它，不拥有看门狗。要求 `configNUMBER_OF_CORES==1`、静态分配、mutex/counting semaphore、`INCLUDE_vTaskSuspend` / `vTaskDelay` / `vTaskDelete` / `xTaskGetSchedulerState` / `xTaskGetCurrentTaskHandle` 均为 1；Cortex-M0/M0+ 与 SMP 在编译期拒绝。故障处置契约见 `docs/design_freertos_pal_zh.md` §13.1。
+- `pal::FreeRtos`：静态 PAL，`QueueBackend = SingleCoreCriticalRing`，`Profile = RttSingleCoreProfile`。调用方提供 `FreeRtosResources<DispatcherStackBytes, ContextSlots, WorkerSlots, WorkerStackBytes>`；构造只保存引用，`initialize()` 在任务上下文创建信号量与常驻 worker，`start_dispatcher()` 再创建 dispatcher。临界区按上下文分支：任务 `taskENTER_CRITICAL`，ISR `portSET_INTERRUPT_MASK_FROM_ISR`，token 低位记录路径。dispatcher 身份是 PAL 实例成员（`in_dispatcher_thread()` 为实例方法），同一镜像可有多个 PAL 实例；`initialize` / `start_dispatcher` / `join_dispatcher` 必须由同一任务按序调用，不做内部同步。ThreadOps 使用常驻 worker，不删除或复用静态 TCB；`thread_join()` 在同一临界区内先清工作字段、最后发布空闲。SoftIrq 使用 SPSC ring + 计数信号量，`deinit` 前必须停掉生产者与消费者。`set_watchdog_ops()` 安装 BSP 的独立看门狗 kick 回调，`watchdog_progress()` 只负责调用它，不拥有看门狗。要求 `configNUMBER_OF_CORES==1`、静态分配、mutex/counting semaphore、`INCLUDE_vTaskSuspend` / `vTaskDelay` / `vTaskDelete` / `xTaskGetSchedulerState` / `xTaskGetCurrentTaskHandle` 均为 1；Cortex-M0/M0+ 与 SMP 在编译期拒绝。故障处置契约见 `docs/design_freertos_pal_zh.md` 第 13.1 节。
 - `pal::FreeRtos` 的补充门禁：`INCLUDE_vTaskPrioritySet == 1`（逻辑优先级必须落到原生优先级，否则注册只记录不生效）；`configTICK_TYPE_WIDTH_IN_BITS == TICK_TYPE_WIDTH_32_BITS`（FreeRTOS V11 起可用该宏表达 tick 宽度）。启用准入快照环（`kAdmissionSnapshotSlots > 0`）且目标不支持 lock-free 64 位原子时，必须链接 PRIMASK 版 `__atomic_*_8` shim 并定义 `COACT_ATOMIC64_SHIM`，否则编译期拒绝。
 - `Dispatcher::in_dispatcher_thread()` 是实例方法：FreeRtos 的 dispatcher 身份按 PAL 实例保存，静态包装无法指向正确实例。需要回调的调用方绑定 `[&d] { return d.in_dispatcher_thread(); }` 或直接使用自己持有的 PAL 实例。
 - `kWaitForever == 0xFFFFFFFF` 是 xxxOps take/wait 的显式永久等待常量；dispatcher 的 `wait_dispatcher(0)` 沿用“0 == 永久”的旧约定，两者语义不同、不可混用。

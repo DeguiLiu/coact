@@ -1,24 +1,24 @@
-# NAND 共享访问设计：拥有者 AO 串行化（方案 Y）
+# NAND 共享访问设计：拥有者 AO 串行化
 
-## 1. 结论
+两个 AO 需要读写同一块 NAND Flash、写完互相通知、还要支持数据查询时，coact 的答案不是黑板（共享内存加互斥锁），而是拥有者 AO 串行化：NAND 设备和数据归一个专属 AO 独占，其余 AO 通过事件请求读写、查询和接收通知。
 
-两个 AO 需要读写同一 NAND Flash、写完互相通知、并支持数据查询时，**不采用黑板（共享内存 + 互斥锁）**，而采用**拥有者 AO 串行化**：NAND 设备与数据归一个专属 AO 独占，其余 AO 通过事件请求读写、查询和接收通知。
+这样做的收益有三个：
 
-- 互斥由**单执行上下文 + 事件队列串行化**保证，无锁、无阻塞、ISR 安全。
-- 写完通知由**引用计数扇出**事件实现。
-- 数据查询由**请求-响应**事件实现，数据唯一 home 在拥有者 AO 内部，调用方零副本。
+- 互斥由单执行上下文加事件队列串行化保证，无锁、无阻塞、ISR 安全。
+- 写完通知由引用计数扇出事件实现。
+- 数据查询由请求-响应事件实现，数据唯一的 home 在拥有者 AO 内部，调用方零副本。
 
-## 2. 背景与问题
+## 1. 为什么不用黑板
 
-一个典型嵌入式场景：AO-A 产生配置，写入 NAND；AO-B 读取配置、响应用户查询。两者都需要访问 NAND，且 AO-A 写完必须及时通知 AO-B 重新加载。
+先看场景：AO-A 产生配置，写入 NAND；AO-B 读取配置、响应用户查询。两者都要访问 NAND，且 AO-A 写完必须及时通知 AO-B 重新加载。
 
-朴素直觉是引入黑板：把 NAND 内容缓存到一块共享内存，两个 AO 加锁读写。该直觉看似直接，但存在三个不可回避的代价：
+直觉做法是引入黑板：把 NAND 内容缓存到一块共享内存，两个 AO 加锁读写。这个做法有三个绕不开的代价：
 
-1. **锁在 ISR 不可用**。NAND 完成中断要更新状态时无法持锁读数据，破坏框架的 `try_submit_from_isr` 无锁路径。
+1. **锁在 ISR 不可用**。NAND 完成中断要更新状态时无法持锁读数据，破坏框架 `try_submit_from_isr` 的无锁路径。
 2. **锁锁不住 NAND 的物理 busy**。擦写是毫秒级物理过程，锁只能保证某一刻一个调用者，锁不住"芯片正在擦除、此刻不能读"。
 3. **黑板不提供通知**。黑板模式仍需控制器监控变化并调度，通知逻辑照样要手写。
 
-## 3. 方案对比
+## 2. 两种方案对比
 
 | 维度 | 方案 X：黑板 + 互斥锁 | 方案 Y：拥有者 AO 串行化（采用） |
 |---|---|---|
@@ -30,7 +30,7 @@
 | 风险 | 死锁、优先级反转 | 无 |
 | 数据 home | 共享内存，人人可改 | 拥有者 AO 私有上下文 |
 
-## 4. 总体架构
+## 3. 总体架构
 
 ```mermaid
 flowchart LR
@@ -71,13 +71,13 @@ flowchart LR
     class DATA,NAND store
 ```
 
-读图三问：
+看图时抓住三个位置：
 
-- **互斥在哪**：绿色队列 `Q`。AO-A 的写请求与 AO-B 的读请求都进这条 FIFO，单线程一次派发一个，NAND AO 走完一个状态机才轮到下一个，因此永远没有并发访问 NAND。
-- **通知在哪**：橙色 HSM 在 `Program → Idle` 时扇出 `kDataUpdated`，同时送达 A 与 B。
-- **数据在哪**：黄色 `DATA` 是唯一 home，位于 NAND AO 内部，不在黑板。调用方全程零副本，要数据发 `kReadReq`、收 `kDataReady`。
+- **互斥在绿色队列 `Q`**。AO-A 的写请求与 AO-B 的读请求都进这条 FIFO，单线程一次派发一个，NAND AO 走完一个状态机才轮到下一个，因此永远没有并发访问 NAND。
+- **通知在橙色 HSM**。`Program → Idle` 时扇出 `kDataUpdated`，同时送达 A 与 B。
+- **数据在黄色 `DATA`**。它是唯一 home，位于 NAND AO 内部，不在黑板。调用方全程零副本：要数据发 `kReadReq`、收 `kDataReady`。
 
-## 5. NAND AO 状态机
+## 4. NAND AO 状态机
 
 ```mermaid
 stateDiagram-v2
@@ -93,7 +93,7 @@ stateDiagram-v2
 
 单线程派发下，任一时刻只走一条状态路径。`kEraseDone`、`kProgramDone`、`kReadDone` 由 NAND 完成中断经 `try_submit_from_isr` 提交，串行化随之延伸到 ISR 上下文。
 
-## 6. 事件定义
+## 5. 事件定义
 
 事件头为 4 字节定长 `Event{signal, pool_id, ref_ctr}`，payload 通过首成员组合承载，池块大小取承载结构体大小。
 
@@ -140,7 +140,7 @@ struct DataReadyEvent {
 
 `kDataUpdated` 用无 payload 的裸 `Event` 即可，扇出时仅凭信号识别。
 
-### 7. 拥有者 AO 实现骨架
+## 6. 拥有者 AO 实现骨架
 
 ```cpp
 // One pool carries every NAND event; block size covers the largest layout.
@@ -198,7 +198,7 @@ inline const coact::TransitionDef<NandCtx> kTransitions[] = {
 };
 ```
 
-关键动作：写完成扇出通知，读完成回响应。
+两个关键动作：写完成扇出通知，读完成回响应。
 
 ```cpp
 inline void on_program_done(NandCtx& ctx, const coact::Event& evt)
@@ -230,9 +230,9 @@ inline void on_read_done(NandCtx& ctx, const coact::Event& evt)
 }
 ```
 
-通知采用每个订阅者独立 `alloc` 的事件，生命周期互不干扰。若需多个 AO 同时持有同一份只读数据（真正的多播共享），改用单次 `alloc` + `event_ref_inc` + 多次 `submit_from_task`，每个消费者处理完 `event_gc`，最后一个 gc 到 0 归还池。
+通知采用每个订阅者独立 `alloc` 的事件，生命周期互不干扰。若需多个 AO 同时持有同一份只读数据（真正的多播共享），改用单次 `alloc` 加 `event_ref_inc` 加多次 `submit_from_task`，每个消费者处理完 `event_gc`，最后一个 gc 到 0 归还池。
 
-### 8. 装配
+## 7. 装配
 
 ```cpp
 using RuntimeT = coact::Runtime<coact::DefaultConfig, coact::pal::RtThread,
@@ -253,9 +253,9 @@ g_rt.start();
 
 写方 AO-A 发起请求，NAND 完成中断经 `try_submit_from_isr` 推进状态机，全程无锁。
 
-### 9. 边界与约束
+## 8. 边界与约束
 
-- **查询响应零共享是核心**。小数据（配置、状态）用 `DataReadyEvent` 内联快照；大数据块若内联代价过高，改用"响应事件携带 `const` 指针 + 读完成确认事件归还"或双缓冲快照，但设备访问的独占 AO 无论如何不可省。
+- **查询响应零共享是核心**。小数据（配置、状态）用 `DataReadyEvent` 内联快照；大数据块若内联代价过高，改用"响应事件携带 `const` 指针加读完成确认事件归还"或双缓冲快照，但设备访问的独占 AO 无论如何不可省。
 - **订阅者列表是编译期静态数组**，与 coact 反动态分配、反工厂的约束一致。
 - **背压**。扇出时若池耗尽，通知被丢弃而非阻塞，由监控水位兜底，符合框架过载降级语义。
 - **直接路径关闭**。NAND 擦写是阻塞物理操作，`direct_eligible=false` 禁止 producer 线程代跑状态机，避免阻塞调用方。

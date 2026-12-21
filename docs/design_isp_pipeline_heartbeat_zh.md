@@ -1,22 +1,12 @@
-# isp_pipeline 心跳机制 Design
+# isp_pipeline 心跳机制设计
 
-> 日期：2026-09-14
-> 范围：`examples/isp_pipeline`，不改 `include/coact/` 与业务模块的 AO 代码
-> 参考：newosp 的编译期 AOP 闭包心跳（`BeatLoop` 骨架 + `ThreadWatchdog`）
+isp_pipeline 例子里有 7 个非 AO 的 worker 线程，它们不在 coact 的监控范围内，死了也没人知道。这个设计给它们补上存活心跳：新增一个 `heartbeat.hpp`（打点原语、两个 AOP 循环骨架、定容槽表），把"每轮必须打点"和"每轮必须扫描"两条横切不变式分别收进 `BeatLoop` / `ScanLoop` 骨架，循环体无法跳过通知。扫描由 main.cpp 既有的等待循环驱动，超时回调上报。不改 coact 源码。
 
-## 结论先行
+判定深度只到"每槽上次打点时间加超时"，不引入失败容忍、软件窗口判定、全局状态聚合，范围外事项见第 7 节。设计日期 2026-09-14，范围限 `examples/isp_pipeline`，参考 newosp 的编译期 AOP 闭包心跳（`BeatLoop` 骨架加 `ThreadWatchdog`）。
 
-在 isp_pipeline 例子里为 7 个非 AO worker 线程添加存活心跳：新增一个约 110 行的
-`heartbeat.hpp`（打点原语 + 两个 AOP 循环骨架 + 定容槽表），把"每轮必须打点"和
-"每轮必须扫描"两条横切不变式分别收进 `BeatLoop` / `ScanLoop` 骨架，循环体无法
-跳过通知。扫描由 main.cpp 既有的等待循环驱动，超时回调上报。不改 coact 源码。
+## 1. 边界：为什么例子要自己持有槽表
 
-判定深度只到"每槽上次打点时间 + 超时"，不引入失败容忍、软件窗口判定、全局状态
-聚合。范围外事项见第 7 节。
-
-## 一、边界：为什么需要例子自己持有槽表
-
-coact 现有的心跳相关钩子盘点：
+先盘点 coact 现有的心跳相关钩子：
 
 | coact 现有 | 能承载 | 缺口 |
 |---|---|---|
@@ -25,13 +15,11 @@ coact 现有的心跳相关钩子盘点：
 | `Breaker::on_watchdog()` / `broadcast_watchdog()` | → `Safe` | 全 AO 广播，无按实体粒度 |
 | `pal::watchdog_progress(marker)` | 喂狗钩子位 | host 为空实现；FreeRTOS 与 RT-Thread 提供 kick 钩子，未安装时为空 |
 
-结论是硬缺口：**worker 侧没有槽可挂**。因此例子必须自己持有一个最小槽表，其余
-尽量复用 coact。本设计只做槽表和打点骨架，不碰降级与喂狗（见第 7 节）。
+缺口是硬的：worker 侧没有槽可挂。因此例子必须自己持有一个最小槽表，其余尽量复用 coact。本设计只做槽表和打点骨架，不碰降级与喂狗（见第 7 节）。
 
-## 二、组件：`examples/isp_pipeline/heartbeat.hpp`
+## 2. 组件：`examples/isp_pipeline/heartbeat.hpp`
 
-依赖方向：`coact → common → heartbeat → sensor_irsc → 其余业务模块 → main`。
-放在 `common.hpp` 之外的理由：它不是共享词汇，且 `common.hpp` 已有约 950 行。
+依赖方向：`coact → common → heartbeat → sensor_irsc → 其余业务模块 → main`。放在 `common.hpp` 之外的理由：它不是共享词汇，且 `common.hpp` 已有约 950 行。
 
 ```cpp
 namespace hb {
@@ -89,15 +77,11 @@ inline Slots* g_slots{nullptr};        // 沿用 example 的 g_pal / g_session �
 - **写方**只做 `atomic<uint64_t>` 的 relaxed store，无锁。
 - **读方** `Check()` 由 main 线程单线程调用，槽表本身不加锁。
 - 槽为静态生命周期，不回收复用，因此**不做 generation/ABA 防护**。
-- `Register()` 在槽满时返回 `nullptr`；调用方（`WorkerBase::start()`）必须接受
-  `beat_ == nullptr` 并让打点路径安全跳过，不阻塞启动。容量 16 对 7 个 worker
-  有充足余量。
+- `Register()` 在槽满时返回 `nullptr`；调用方（`WorkerBase::start()`）必须接受 `beat_ == nullptr` 并让打点路径安全跳过，不阻塞启动。容量 16 对 7 个 worker 有充足余量。
 
 ### 2.1 为什么用骨架而不是在每个循环里手写调用
 
-两条不变式在实现里都是散布的：**"每轮必须打点"** 分散在 7 个 worker 循环里，
-**"每轮必须扫描"** 分散在 main.cpp 的 8 个等待循环里。散布的不变式靠约定维持，
-调用方有多种方式违反，骨架只有一种方式遵守。具体失效形态：
+两条不变式在实现里都是散布的："每轮必须打点"分散在 7 个 worker 循环里，"每轮必须扫描"分散在 main.cpp 的 8 个等待循环里。散布的不变式靠约定维持，调用方有多种方式违反，骨架只有一种方式遵守。具体失效形态：
 
 ```mermaid
 flowchart LR
@@ -112,8 +96,7 @@ flowchart LR
     F3 --> K
 ```
 
-三类失效的共同根因是**维持责任在调用方**。骨架化之后，遗漏打点的唯一途径退化为
-"没有使用骨架"，检查方式从逐行审查循环体简化为一条 grep。
+三类失效的共同根因是维持责任在调用方。骨架化之后，遗漏打点的唯一途径退化为"没有使用骨架"，检查方式从逐行审查循环体简化为一条 grep。
 
 AOP 概念在编译期的落法：
 
@@ -124,21 +107,17 @@ AOP 概念在编译期的落法：
 | 通知 | 反射/字节码插桩 | 骨架内的 `b->Hit()` / `Check()` |
 | 织入 | 运行期代理 | 模板实例化，编译期展开 |
 
-两条通知分属两个连接点族（worker 线程循环 / 主线程等待循环），因此是两个骨架而
-不是一个，扩大单个骨架去适配两种宿主属于过度抽象。
+两条通知分属两个连接点族（worker 线程循环、主线程等待循环），因此是两个骨架而不是一个；扩大单个骨架去适配两种宿主属于过度抽象。
 
-**代价**（有意接受）：循环体从函数体内的 `for` 语句变为函数实参，长体在缩进层级
-上可读性下降；`break` 需显式改写为 `return false`。缓解手段是骨架本体保持简短
-（各约 12 行）并与 `Beat` 定义同置一处。`continue` 在本例的 8 个等待循环中不
-存在（已核对），因此无需改写。
+代价是有意接受的：循环体从函数体内的 `for` 语句变为函数实参，长体在缩进层级上可读性下降；`break` 需显式改写为 `return false`。缓解手段是骨架本体保持简短（各约 12 行）并与 `Beat` 定义同置一处。`continue` 在本例的 8 个等待循环中不存在（已核对），无需改写。
 
-## 三、落点：三种循环形态
+## 3. 落点：三种循环形态
 
 7 个 worker 线程不是同一种循环，分别处理。
 
 ### 3.1 等待型 × 6（`WorkerBase::run()` 覆盖 5 个 + `UsbDmaWorker::run()`）
 
-内层等待循环本来就是 BeatLoop 形态（`pred` + `body`，无提前退出）：
+内层等待循环本来就是 BeatLoop 形态（`pred` 加 `body`，无提前退出）：
 
 ```cpp
 // 改前（sensor_irsc.hpp:425 / :242 同形）
@@ -154,18 +133,14 @@ hb::BeatLoop(beat_,
              [this] { pal->cond_wait(cond, mtx, kBeatWaitMs); });
 ```
 
-- 等待改为**有界**（`kBeatWaitMs`，见第 5 节）。迭代顺序为 `pred → Hit → cond_wait`，
-  因此每次等待前打点，心跳间隔上界 = `kBeatWaitMs`。空闲与忙碌都打点。
+- 等待改为**有界**（`kBeatWaitMs`，见第 5 节）。迭代顺序为 `pred → Hit → cond_wait`，因此每次等待前打点，心跳间隔上界等于 `kBeatWaitMs`。空闲与忙碌都打点。
 - 外层 `for(;;)` 不改。
-- `stop()` 里的 `cond_wait(idle_cv, mtx, 0U)` **保持无限等**，那是停机汇合点，
-  槽此时已注销，不应参与心跳判定。
-- `WorkerBase::start()` 在 `thread_create` **之前**注册槽（避免首轮误判），
-  `stop()` 在 `thread_join` **之后**注销。`UsbDmaWorker` 同样处理。
+- `stop()` 里的 `cond_wait(idle_cv, mtx, 0U)` **保持无限等**：那是停机汇合点，槽此时已注销，不应参与心跳判定。
+- `WorkerBase::start()` 在 `thread_create` **之前**注册槽（避免首轮误判），`stop()` 在 `thread_join` **之后**注销。`UsbDmaWorker` 同样处理。
 
 ### 3.2 产帧型 × 1（`IrscWorker::run()`，`sensor_irsc.hpp:90`）
 
-有界产帧循环，体内真睡一个帧周期。同样套 `BeatLoop` 骨架，不在体内手写打点，
-否则就是 2.1 里描述的第三个失效形态（打点位置由调用方决定）：
+有界产帧循环，体内真睡一个帧周期。同样套 `BeatLoop` 骨架，不在体内手写打点，否则就是 2.1 节描述的第三个失效形态（打点位置由调用方决定）：
 
 ```cpp
 uint32_t f = 0U;
@@ -179,15 +154,13 @@ hb::BeatLoop(
     });
 ```
 
-迭代顺序 `pred -> Hit -> sleep + emit`：打点先于那次真睡，因此单帧睡眠最多延迟
-一轮心跳，不会让心跳在睡眠期间停更。
+迭代顺序 `pred -> Hit -> sleep + emit`：打点先于那次真睡，因此单帧睡眠最多延迟一轮心跳，不会让心跳在睡眠期间停更。
 
-超时阈值**按该实例自己的 fps 推导**（`start()` 收到 `fps`），不能用统一常量：
-3fps 时帧周期已达 333ms。
+超时阈值**按该实例自己的 fps 推导**（`start()` 收到 `fps`），不能用统一常量：3fps 时帧周期已达 333ms。
 
-## 四、驱动与上报（`main.cpp`）
+## 4. 驱动与上报（`main.cpp`）
 
-装配（一次性，在 worker 启动前）：
+装配是一次性的，在 worker 启动前完成：
 
 ```cpp
 hb::SetClock(&hb_now_us);                 // -> g_pal->monotonic_ns() / 1000
@@ -198,10 +171,7 @@ g_hb_slots.SetOnTimeout([](const char* name, void*) {
 }, nullptr);
 ```
 
-驱动：main.cpp 现有的 8 处有界自旋等待（`for (w = 0; w < N; ++w) { ...;
-g_pal->sleep_us(X); }`，行号 586 / 634 / 657 / 686 / 751 / 939 / 1028 / 1045）
-就是天然的扫描点。**这 8 处统一改套 `ScanLoop` 骨架**，扫描由骨架拥有，不落在
-循环体内：
+main.cpp 现有的 8 处有界自旋等待（`for (w = 0; w < N; ++w) { ...; g_pal->sleep_us(X); }`，行号 586 / 634 / 657 / 686 / 751 / 939 / 1028 / 1045）就是天然的扫描点。这 8 处统一改套 `ScanLoop` 骨架，扫描由骨架拥有，不落在循环体内：
 
 ```cpp
 // 改前
@@ -228,43 +198,28 @@ hb::ScanLoop(
 
 改写规则固定三条，保证语义等价：
 
-1. `break;` -> `return false;`（8 处共 6 个 `break`；634 与 751 两处无 break，
-   落到界尾自然结束）
-2. `++w` 从 `for` 增量移到体尾，位置与原语义一致（`break` 时不增）
-3. **函数级 `return` 不能直接换成 `return false`**。`wait_txn_closed` 的循环体
-   在成功时 `return`（退出 lambda）并跳过其后的失败计数器；机械改写成
-   `return false` 会让计数器在成功路径上也执行。该处改用 `closed` 标志，循环
-   结束后按标志决定是否走 fallback。`t37_drain` 同样用 `return` 但循环后无代码，
-   直接改写即等价。
+1. `break;` 改 `return false;`（8 处共 6 个 `break`；634 与 751 两处无 break，落到界尾自然结束）。
+2. `++w` 从 `for` 增量移到体尾，位置与原语义一致（`break` 时不增）。
+3. **函数级 `return` 不能直接换成 `return false`**。`wait_txn_closed` 的循环体在成功时 `return`（退出 lambda）并跳过其后的失败计数器；机械改写成 `return false` 会让计数器在成功路径上也执行。该处改用 `closed` 标志，循环结束后按标志决定是否走 fallback。`t37_drain` 同样用 `return` 但循环后无代码，直接改写即等价。
 
-已核对这 8 个循环中**没有 `continue`**，因此不需要额外的 `return true` 改写。
+已核对这 8 个循环中没有 `continue`，不需要额外的 `return true` 改写。8 处循环各自的计数器用裸作用域包住（`{ uint32_t w = 0U; ... }`），因为它们在 main 的同一层作用域内，否则会重复声明同名变量。
 
-8 处循环各自的计数器用裸作用域包住（`{ uint32_t w = 0U; ... }`），因为它们在
-main 的同一层作用域内，否则会重复声明同名变量。
+这是本设计触及主流程的唯一改动，diff 为 8 处循环的结构改写，不是逐行插入。
 
-这是本设计触及主流程的唯一改动，diff 为 8 处循环的结构改写（非逐行插入）。
-
-## 五、阈值
+## 5. 阈值
 
 | 槽 | 打点间隔 | 超时阈值 | 依据 |
 |---|---|---|---|
 | 等待型 worker ×6 | ≤ `kBeatWaitMs` | 1000ms | 50× 余量，吸收调度抖动 |
 | `IrscWorker` | `period_us` | `3 × period_us` | 按实例 fps 推导（3fps 时 1000ms） |
 
-`kBeatWaitMs` 建议 20ms：远小于超时阈值（保证判定有效），又足够大以不扰动
-worker 时序：该例子里 worker 的 `sleep_us(50) × 160 事务` 是封帧时序断言的
-真实时间依赖，20ms 量级的空转唤醒不影响它。6 个等待型 worker 全空闲时合计
-约 300 次/秒唤醒，可忽略。
+`kBeatWaitMs` 建议 20ms：远小于超时阈值（保证判定有效），又足够大以不扰动 worker 时序。该例子里 worker 的 `sleep_us(50) × 160 事务` 是封帧时序断言的真实时间依赖，20ms 量级的空转唤醒不影响它。6 个等待型 worker 全空闲时合计约 300 次/秒唤醒，可忽略。
 
-有界等待的语义影响：`cond_wait` 超时返回后 `pred` 重新求值，真无活则再次进入
-等待。`submit()` 的 `cond_signal` 与 `stop()` 的 `cond_broadcast` 行为不变，
-不引入丢唤醒。
+有界等待的语义影响：`cond_wait` 超时返回后 `pred` 重新求值，真无活则再次进入等待。`submit()` 的 `cond_signal` 与 `stop()` 的 `cond_broadcast` 行为不变，不引入丢唤醒。
 
 ### 5.1 单位约定（硬编码的实际风险）
 
-实现期发现的真 bug：`cond_wait` 收**毫秒**（`pal_posix.hpp:150`，`0 = 永远等`），
-而 `SlotCfg::timeout_us` 收**微秒**。把 1000（本意 1000ms）直接当微秒传入，实际
-超时变成 1ms，而打点间隔 20ms，于是**每个 worker 每轮都假报**。
+实现期发现过一个真 bug：`cond_wait` 收**毫秒**（`pal_posix.hpp:150`，`0 = 永远等`），而 `SlotCfg::timeout_us` 收**微秒**。把 1000（本意 1000ms）直接当微秒传入，实际超时变成 1ms，而打点间隔 20ms，于是每个 worker 每轮都假报。
 
 处理方式是单位进常量名，换算只在边界发生一次：
 
@@ -280,37 +235,28 @@ constexpr uint32_t kWorkerBeatTimeoutUs = kWorkerBeatTimeoutMs * kUsPerMs;  // u
 constexpr uint32_t kIrscBeatPeriodsPerTimeout = 3U;               // 倍数，无单位
 ```
 
-`IrscWorker` 的 `kIrscBeatPeriodsPerTimeout * period_us` 直接是微秒，不再有
-`/1000` 这种标度转换散落在调用点。
+`IrscWorker` 的 `kIrscBeatPeriodsPerTimeout * period_us` 直接是微秒，不再有 `/1000` 这种标度转换散落在调用点。
 
-worker 线程数同样具名（`kWorkerThreadCount`），并用
-`static_assert(hb::Slots::kCapacity >= kWorkerThreadCount)` 把槽表容量与它钉住，
-避免断言里出现跟随接线的裸字面量。
+worker 线程数同样具名（`kWorkerThreadCount`），并用 `static_assert(hb::Slots::kCapacity >= kWorkerThreadCount)` 把槽表容量与它钉住，避免断言里出现跟随接线的裸字面量。
 
-`Slots::kCapacity` 保持为组件级常量而**不**模板化：模板容量会让 `g_slots` 的指针
-类型依赖具体实例化，worker 侧要够到它就得上类型擦除接口，属于过度设计。
+`Slots::kCapacity` 保持为组件级常量而不模板化：模板容量会让 `g_slots` 的指针类型依赖具体实例化，worker 侧要够到它就得上类型擦除接口，属于过度设计。
 
 ### 5.2 代价实测
 
-唯一的行为改动是"无限期等待 -> 有界等待"，因此唯一代价是空闲期的周期唤醒：
-6 个等待型 worker 全空闲时 6 × (1000/20) = 300 次/秒（忙碌时不进入该等待循环，
-300/s 是上界）。每次唤醒只是抢 mutex、求值谓词、重新等待，量级为微秒。
+唯一的行为改动是"无限期等待变有界等待"，因此唯一代价是空闲期的周期唤醒：6 个等待型 worker 全空闲时 6 × (1000/20) = 300 次/秒（忙碌时不进入该等待循环，300/s 是上界）。每次唤醒只是抢 mutex、求值谓词、重新等待，量级为微秒。
 
-实测两版（`kBeatWaitMs` 取 20ms 与 60000ms，后者近似原无限等待）在同一场景下
-各跑 3 次：
+实测两版（`kBeatWaitMs` 取 20ms 与 60000ms，后者近似原无限等待）在同一场景下各跑 3 次：
 
 | 版本 | wall | user+sys | CPU |
 |---|---|---|---|
 | 20ms | 1.28–1.32s | 0.07–0.10s | 6% |
 | 60000ms | 1.29–1.33s | 0.06–0.08s | 5–6% |
 
-**差异落在噪声内，测不出来。** 取证方式：把 `examples/isp_pipeline` 复制到
-`/tmp` 后改副本常量，重新编译对比，不改动交付源码。
+差异落在噪声内，测不出来。取证方式：把 `examples/isp_pipeline` 复制到 `/tmp` 后改副本常量，重新编译对比，不改动交付源码。
 
-代价旋钮只有 `kBeatWaitMs` 一个：调大到 100ms 则空闲唤醒降到 60 次/秒，超时按
-`kBeatTimeoutWaitMargin` 等比升到 5s，比例关系保持不变。
+代价旋钮只有 `kBeatWaitMs` 一个：调大到 100ms 则空闲唤醒降到 60 次/秒，超时按 `kBeatTimeoutWaitMargin` 等比升到 5s，比例关系保持不变。
 
-## 六、验证
+## 6. 验证
 
 ### 6.1 骨架单测（照搬 newosp 的 4 个维度）
 
@@ -332,7 +278,7 @@ worker 线程数同样具名（`kWorkerThreadCount`），并用
 | 稳态 | 全程 `g_hb_timeouts == 0`；`ForEachSlot` 各槽 `LastUs()` 持续刷新 |
 | 槽注册数 | 在 7 个 worker 全部启动后的固定检查点，注册槽数 == 7 |
 
-## 七、明确不做（范围外）
+## 7. 明确不做（范围外）
 
 | 项 | 说明 |
 |---|---|
@@ -347,15 +293,11 @@ worker 线程数同样具名（`kWorkerThreadCount`），并用
 | 故障注入 | 未新增 `inject_worker_stall` 一类注入；本次只验证"不误报 + 槽在刷新" |
 | 框架改动 | `include/coact/` 一行不改 |
 
-其中"参考周期与 EXPIRED"是最需要后续关注的一条。本设计只做检测与上报、不接
-喂狗（见上表），因此**监督者自身超窗没有任何兜底**：若 `Check()` 因 main.cpp
-某段长时间阻塞而停跑，超时既不会被上报，也没有任何机制发现监督者停了。
+其中"参考周期与 EXPIRED"是最需要后续关注的一条。本设计只做检测与上报、不接喂狗，因此监督者自身超窗没有任何兜底：若 `Check()` 因 main.cpp 某段长时间阻塞而停跑，超时既不会被上报，也没有任何机制发现监督者停了。
 
-这一点在板级接线后会自行改善：一旦按"只有 `Check()` 无超时才调 `Svc_Wdt_Feed()`"
-的方式接线，`Check()` 停跑即不再喂狗，硬件看门狗会兜住。也就是说这条边界属于
-**接线缺口而非设计缺口**，补的位置在板级，不在本次改动清单内。
+这一点在板级接线后会自行改善：一旦按"只有 `Check()` 无超时才调 `Svc_Wdt_Feed()`"的方式接线，`Check()` 停跑即不再喂狗，硬件看门狗会兜住。也就是说这条边界属于接线缺口而非设计缺口，补的位置在板级，不在本次改动清单内。
 
-## 八、改动清单
+## 8. 改动清单
 
 | 文件 | 改动 |
 |---|---|
@@ -366,8 +308,7 @@ worker 线程数同样具名（`kWorkerThreadCount`），并用
 
 ### 8.1 构建与验证
 
-`examples/isp_pipeline` 没有 CMake 注册（`examples/CMakeLists.txt` 里没有它），
-所以构建走手工命令。本次交付已随 `examples/isp_pipeline/` 一并入库：
+`examples/isp_pipeline` 没有 CMake 注册（`examples/CMakeLists.txt` 里没有它），构建走手工命令。交付已随 `examples/isp_pipeline/` 一并入库：
 
 ```sh
 # 完整例子（约 16s 编译，运行约 1.3s）
@@ -378,8 +319,7 @@ g++ -std=c++17 -O1 -g -DCOACT_RTT_STUB -I . -I include -I examples -pthread \
     src/core/pal_posix.cpp src/diag/log_rtthread.cpp -o /tmp/isp_demo && /tmp/isp_demo
 ```
 
-`-DCOACT_RTT_STUB` 是必需的：`common.hpp` 间接引入 `coact/diag/log_rtthread.hpp`，
-该头在非 stub 路径下要 `<rtthread.h>`。
+`-DCOACT_RTT_STUB` 是必需的：`common.hpp` 间接引入 `coact/diag/log_rtthread.hpp`，该头在非 stub 路径下要 `<rtthread.h>`。
 
 ### 8.2 交付状态
 
