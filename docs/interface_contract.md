@@ -457,7 +457,7 @@ constexpr StaticAoEntry make_static_ao_entry(AoT& ao) noexcept;
 
 - AO 一律静态或自动存储期；`AoRegistry` 与 `Runtime` 只保存**非拥有** `AoBase*`，永不 `delete`。`AoBase` 析构受保护且非虚，使经基类删除成为编译期契约违例，并避免符号表引入 deleting destructor。
 - `dispatch()` 是保留非法重入硬断言的单执行权入口；`try_dispatch_queued()` 与 `dispatch_direct()` 用同一 `Idle -> Running*` CAS，差别只在记录的状态（供 C5 区分 direct / dispatcher 路径）。`dispatch_direct()` 输掉竞争返回 `false`，事件未被触碰。HSM 未匹配的事件不再静默消失：两条派发路径都递增 `unhandled_events()`。
-- `Traits` 静态提供 `logical_prio()` / `priority_class()` / `direct_eligible()` / `isr_direct_safe()` / `kRtcBudgetNs`；`Ao` 只存 `Context + Hsm + lease + pending`，不分配。
+- `Traits` 静态提供 `logical_prio()` / `priority_class()` / `direct_eligible()` / `isr_direct_safe()` / `kRtcBudgetNs`；`Ao` 只存 `Context + Hsm + lease + pending` 与初始化标志、未处理事件计数，不分配。
 - `isr_direct_safe()` 暴露于基类与 Traits，但**当前 coordinator 不消费它**（ISR 路径 `from_isr==true` 直接跳过 direct），仅为板级策略保留。
 
 ### 3.7 staging（三区暂存，L3）
@@ -560,7 +560,7 @@ public:
 };
 ```
 
-- **提交是唯一入口**，禁止绕过 coordinator 直接操作 staging。管线：C1 目标已绑定 -> 获取 submission lease（失败即 `RejectedState`）-> M6 过载闸（非 critical 且 `Breaker::drop_non_critical()` 为真 时 `DroppedOverload`）-> M4 策略评估（`DroppedPolicy` / `DroppedRateLimit`）-> M1 direct（仅 Task 路径且 `direct_eligible` 且 `direct_allowed` 且 lease 为 Idle）-> staging（满则 `RejectedFull` 并 `on_overflow`）-> `Queued`。
+- **提交是唯一入口**，禁止绕过 coordinator 直接操作 staging。管线：C1 目标已绑定 -> 获取 submission lease（失败即 `RejectedState`）-> M6 过载闸（非 critical 且 `Breaker::drop_non_critical()` 为真 时 `DroppedOverload`）-> M4 策略评估（`DroppedPolicy` / `DroppedRateLimit`）-> M1 direct（仅 Task 路径且 `direct_eligible` 且 `direct_allowed` 且 `direct_depth < kMaxDirectDepth` 且 lease 为 Idle）-> staging（满则 `RejectedFull` 并 `on_overflow`）-> `Queued`。
 - **事件引用所有权**：`submit_from_task` / `try_submit_from_isr` 接管传入引用。staged：allocation reference 转交 staging，dispatcher 派发后 `event_gc`；direct：派发后立即消费；drop / merge：立即消费。调用方在提交返回后**不得**再访问事件。
 - direct 路径由 `Ao::dispatch_direct()` 内部持有 `RunningDirect` lease；派发完成后若 `pending>0`，经 `request_dispatcher_wake()` 决定是否 `signal_dispatcher_from_task`，与 dispatcher 的 arm-then-CAS 重试共同关闭“释放先于等待”窗口。
 - `Dispatcher` 单线程批循环：`begin_batch` -> 逐条 `dequeue_one(now)` -> `try_dispatch_slot` -> 批次结束 `reclaim.flush()`。queued 派发只用 `Ao::try_dispatch_queued()`；lease 忙时保留**一个** deferred slot，不减 pending、不释放事件，随后 `arm -> CAS 重试 -> PAL wait`。全部队列为空且无 deferred 时进入真正的阻塞等待 `wait_dispatcher(0)`（PAL 约定 0 == 永久），其余路径用有界的 `kBatchTimeoutMs` 等待。停机先 `close_admission()`，再在 `drain_queued_on_stop()` 中无派发地排空剩余事件，保证每事件恰好一次 pending 递减与一次引用释放；默认等待在途提交结束，Board Config 可定义 `kShutdownDrainTimeoutMs > 0`，超时后走 `fatal_assert`。回收器由 `Profile` 选择：`HostSmpProfile` -> `ReclaimBatcher`（每批池容量 `min(kBatchSizeMax, kMaxEventPools)`），`RttSingleCoreProfile` -> `ImmediateReclaimer`。

@@ -132,7 +132,7 @@ static_assert(std::is_empty<AdmissionSnapshotRing<0U>>::value,
 
 接口契约检查还包含 HSM 钩子签名。`TransitionDef` 的 `bool (*guard)(const Context&, const Event&)` 与 `void (*action)(Context&, const Event&)` 中 `Context` 参与签名，传错上下文类型在编译期失败；C 的等价写法是 `void (*)(void* ctx, ...)` 加一次手动 cast。平台前提用 `is_same` 与 `is_always_lock_free` 断言（`EventPool`、`PendingCounter`），目标端不支持 lock-free 时构建失败，而不是运行期出现竞态。
 
-规模上，`include/` 目录现有 `static_assert` 81 处、`= delete` 66 处、`[[nodiscard]]` 44 处（按文本行统计），本节只展开其中构成资源、容量与平台前提约束的部分。
+规模上，`include/` 目录现有 `static_assert` 84 处、`= delete` 66 处、`[[nodiscard]]` 45 处（按文本行统计），本节只展开其中构成资源、容量与平台前提约束的部分。
 
 两项不计入本节：C11 的 `_Static_assert` 能覆盖其中一部分断言，例如槽位大小；FreeRTOS PAL 配置层面的 `#error` 门禁用预处理器实现，C 同样可用。
 
