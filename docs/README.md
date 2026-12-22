@@ -12,9 +12,8 @@ coact 是一个跑在单核 MCU 上的 C++17 事件框架：任务和中断把�
 
 1. [../README_zh.md](../README_zh.md)：项目全貌和快速开始。
 2. [coact_hld_zh.md](coact_hld_zh.md)：概要设计，总体架构、事件生命周期与可靠性设计。
-3. [blogs/16-why-use-coact.md](blogs/16-why-use-coact.md)：它解决什么问题，代价是什么。
-4. [why_cpp17_embedded_zh.md](why_cpp17_embedded_zh.md)：MCU 上为什么敢用 C++17。
-5. [example_isp_pipeline_design_zh.md](example_isp_pipeline_design_zh.md)：一个完整示例怎么组织业务、怎么处理故障。
+3. [why_cpp17_embedded_zh.md](why_cpp17_embedded_zh.md)：MCU 上为什么敢用 C++17。
+4. [example_isp_pipeline_design_zh.md](example_isp_pipeline_design_zh.md)：一个完整示例怎么组织业务、怎么处理故障。
 
 **评估要不要在项目里采用：**
 
@@ -67,21 +66,3 @@ coact 是一个跑在单核 MCU 上的 C++17 事件框架：任务和中断把�
 | [isp_pipeline_document_editing_guide_zh.md](isp_pipeline_document_editing_guide_zh.md) | 上一篇示例文档的编辑约定 |
 | [coact_compact_logging_zh.md](coact_compact_logging_zh.md) | 编码日志与集中输出 |
 | [hotpath_profiling_zh.md](hotpath_profiling_zh.md) | 热点性能测试过程（火焰图） |
-
-## 博客与讲稿
-
-`blogs/` 下是面向外部读者的系列文章，可以独立阅读：
-
-| 文章 | 主题 |
-|---|---|
-| [blogs/11-crtp-skeleton-hooks-static-polymorphism.md](blogs/11-crtp-skeleton-hooks-static-polymorphism.md) | CRTP、骨架与钩子、静态多态 |
-| [blogs/12-crtp-principle.md](blogs/12-crtp-principle.md) | CRTP 原理 |
-| [blogs/13-zero-copy.md](blogs/13-zero-copy.md) | 零拷贝 |
-| [blogs/14-heartbeat-necessity.md](blogs/14-heartbeat-necessity.md) | 心跳为什么必要 |
-| [blogs/15-request-lifecycle-and-safety-boundary.md](blogs/15-request-lifecycle-and-safety-boundary.md) | 请求生命周期与安全边界 |
-| [blogs/16-why-use-coact.md](blogs/16-why-use-coact.md) | 为什么用 coact |
-| [blogs/17-zero-copy-value.md](blogs/17-zero-copy-value.md) | 零拷贝的价值 |
-
-另有三篇讲稿：《C++编译期多态：用模板替代虚函数》《现代 C++17 相比 C 的不可替代优势》《现代C++嵌入式消息总线的回调优化》。
-
-《一文快速弄懂零拷贝原理》是收藏的外部参考文章（CSDN 剪藏，配图在 `images/`），不属于 coact 文档，保留原样。

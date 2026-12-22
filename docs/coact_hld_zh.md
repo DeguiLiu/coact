@@ -232,7 +232,6 @@ Flash / RAM 实测数据与裁剪措施见 [coact_freertos_footprint_zh.md](coac
 | 公开签名、所有权、不变量 | [interface_contract.md](interface_contract.md) |
 | 编码约定与禁用设施 | [cpp_coding_conventions_zh.md](cpp_coding_conventions_zh.md) |
 | 心跳详细设计与接线 | [design_isp_pipeline_heartbeat_zh.md](design_isp_pipeline_heartbeat_zh.md) |
-| 心跳为什么必要（推导） | [blogs/14-heartbeat-necessity.md](blogs/14-heartbeat-necessity.md) |
 | FreeRTOS 移植 | [design_freertos_pal_zh.md](design_freertos_pal_zh.md) |
 | 安全加固与残余风险 | [coact-safety-hardening-design.md](coact-safety-hardening-design.md) |
 | 体积与 RAM 实测 | [coact_freertos_footprint_zh.md](coact_freertos_footprint_zh.md) |
