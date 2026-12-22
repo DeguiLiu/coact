@@ -2,27 +2,7 @@
 
 coact 的核心已经按编译期 `PalT` 模板化，RT-Thread 只通过 PAL 接触内核，因此 FreeRTOS 移植不需要改核心架构，新增一个 `coact::pal::FreeRtos` 即可，事件模型、AO、HSM、staging、pool 的语义都不动。
 
-基线信息：设计日期 2026-11-02，coact 基线 `73fe452`（0.6.0）；FreeRTOS 产品基线为 LTS 202411.00 / Kernel V11.1.0（202406-LTS），另在 Kernel V11.3.3（2026-10-30，最新稳定补丁线）上做兼容验证。当前状态：P1（核心 PAL）与 P2（host 契约测试）已实现，P3 板级 bring-up 与 P4 双版本 CI 未做，实现与实测证据见第 13 节。
-
-## 工作量与风险
-
-工作量分三档：
-
-| 范围 | 内容 | 新增/改动 | 估算 |
-|---|---|---|---|
-| A. 最小可用 | Runtime + AO/HSM + staging + pool + ISR 提交 | 约 1,200–1,500 行 | 3–5 人天 |
-| B. 与 RT-Thread 同等完整 | A + Sem/Mutex/Cond/Thread/SoftIrq + host 测试 + 文档 | 约 2,500–3,000 行 | 2–3 周（10–15 人天） |
-| C. 再加 timer/diag/coro | B + TimerScheduler + 日志后端 + 协程 | 另加 2,000 行以上 | 再加 3–5 周，coro 占大头 |
-
-真正的风险不在 API 映射，而在三处语义差异：
-
-1. FreeRTOS 任务函数**不能 return**，静态 TCB 不能在旧任务完全删除前复用。
-2. 临界区必须区分任务上下文与 ISR 上下文，不能统一用 `taskENTER_CRITICAL()`。
-3. 调度器启动模型与 RT-Thread 不同，`Runtime::start()` 的调用时机需要明确约束。
-
-建议先做 A，验证事件管线、ISR 提交和静态内存，再补 B。timer、diag、coro 单独立项。
-
-目标硬件限定为 **Cortex-M3/M4/M7**。Cortex-M0/M0+ 不在本方案支持范围，原因见第 11 节；这不是通过改一个原子类型就能解决的配置项。
+基线信息：设计日期 2026-11-02，coact 基线 `73fe452`（0.6.0）；FreeRTOS 产品基线为 LTS 202411.00 / Kernel V11.1.0（202406-LTS），另在 Kernel V11.3.3（2026-10-30，最新稳定补丁线）上做兼容验证。当前状态：P1（核心 PAL）与 P2（host 契约测试）已实现，P3 板级 bring-up 与 P4 双版本 CI 未做，实现与实测证据见第 12 节。
 
 ## 1. 版本选择
 
@@ -74,6 +54,8 @@ FreeRTOS PAL 与 `pal::RtThread` 最接近：都采用调用方提供的静态�
 本机 `build-baseline` 中 `test_pal_sync`、`test_rtt_pal`、`test_static_pal` 均通过，说明现有 PAL 契约测试可以作为 FreeRTOS 移植的对照基线。
 
 ## 3. 目标架构
+
+目标硬件限定为 **Cortex-M3/M4/M7**。Cortex-M0/M0+ 不在本方案支持范围，原因见第 10 节；这不是通过改一个原子类型就能解决的配置项。
 
 层次关系：
 
@@ -251,7 +233,7 @@ void irq_restore(CriticalToken token) noexcept {
 `coact_freertos_in_isr()` 的选择：
 
 - Cortex-M3/M4/M7：`xPortIsInsideInterrupt() != pdFALSE`。
-- Cortex-M0/M0+：`xPortIsInsideInterrupt()` 可用（V11.1.0 的 ARM_CM0 端口声明），但该内核不在本方案支持范围，见第 11 节。
+- Cortex-M0/M0+：`xPortIsInsideInterrupt()` 可用（V11.1.0 的 ARM_CM0 端口声明），但该内核不在本方案支持范围，见第 10 节。
 - POSIX 端口：没有该 API，host 测试用 `COACT_FREERTOS_IN_ISR_HOOK` 注入。
 - 其他端口：要求集成方定义 `COACT_FREERTOS_IN_ISR_HOOK()`；否则编译期报错，不静默退化为“永远任务上下文”。
 
@@ -424,15 +406,13 @@ int main()
 
 ## 8. 实施计划
 
-| 阶段 | 交付物 | 估算 | 验证 |
-|---|---|---|---|
-| P0 版本与配置冻结 | `FreeRTOSConfig.h` 基线、目标芯片/端口确认 | 0.5 人天 | 配置能编译最小 demo |
-| P1 核心 PAL | `pal_freertos.hpp` / `.cpp`，核心 12 个入口 | 3–4 人天 | 单 Dispatcher + 2 AO 跑通 |
-| P2 host 测试 | FreeRTOS POSIX 端口或 stub、`test_freertos_pal.cpp` | 2–3 人天 | 与 `test_static_pal` / `test_rtt_pal` 对齐 |
-| P3 板级 bring-up | 真实中断提交、栈水位、长稳 | 3–4 人天 | ISR 延迟、24h soak、零堆 |
-| P4 文档与 CI | 契约、README、CI matrix | 1 人天 | LTS + V11.3.3 双版本构建 |
-
-表中合计约 10–13 人天；计入板级反复与不可预见项后按 12–15 人天估算，即 2.5–3 周。只做 A 档可压缩到 3–5 人天。
+| 阶段 | 交付物 | 验证 |
+|---|---|---|
+| P0 版本与配置冻结 | `FreeRTOSConfig.h` 基线、目标芯片/端口确认 | 配置能编译最小 demo |
+| P1 核心 PAL | `pal_freertos.hpp` / `.cpp`，核心 12 个入口 | 单 Dispatcher + 2 AO 跑通 |
+| P2 host 测试 | FreeRTOS POSIX 端口或 stub、`test_freertos_pal.cpp` | 与 `test_static_pal` / `test_rtt_pal` 对齐 |
+| P3 板级 bring-up | 真实中断提交、栈水位、长稳 | ISR 延迟、24h soak、零堆 |
+| P4 文档与 CI | 契约、README、CI matrix | LTS + V11.3.3 双版本构建 |
 
 ### 8.1 实施顺序
 
@@ -471,30 +451,15 @@ int main()
 - 交叉编译：至少一个 Cortex-M3/M4 目标，验证 `-fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic`。
 - 双版本：Kernel V11.1.0 LTS 与 V11.3.3 各构建一次。
 
-## 10. 风险登记
-
-| 风险 | 概率 | 影响 | 缓解 |
-|---|---|---|---|
-| 静态 TCB 复用竞争 | 中 | 高 | 采用常驻 worker，不做 TCB 复用 |
-| 临界区在 ISR 误用 `taskENTER_CRITICAL` | 中 | 高 | 上下文分支 + 编译期 hook 必填 |
-| 高优先级 ISR 越过 syscall 阈值提交 | 中 | 高 | 文档约束 + `configASSERT`；必要时改用 PRIMASK 并单独验证 |
-| `configMAX_PRIORITIES` 不足 | 中 | 中 | 编译期断言 + 文档 |
-| `configSUPPORT_STATIC_ALLOCATION=0` | 中 | 中 | 头文件 `#error` + 移植文档 |
-| 100 Hz tick 导致超时归零 | 中 | 中 | 向上取整 + 至少 1 tick |
-| POSIX 端口缺少 `xPortIsInsideInterrupt` | 高 | 低 | host 测试注入 `COACT_FREERTOS_IN_ISR_HOOK` |
-| 调度器启动时机错误 | 中 | 中 | 明确 boot sequence，`start()` 后由应用调用 `vTaskStartScheduler()` |
-| timer 的 `std::mutex` / `<pthread.h>` 不可用 | 高 | 中 | timer 单独立项，先只支持 `ManualTickSource` + 板级线程 |
-| coro 的 `ucontext` 不可用 | 高 | 高 | 明确不纳入首轮；需要新的上下文切换后端 |
-
-## 11. 不适用范围
+## 10. 不适用范围
 
 - **coro**：`include/coact/coro/posix.hpp` 基于 `ucontext`，Cortex-M 裸机不可用。需要 setjmp/longjmp 或汇编上下文切换、独立栈池和板级验证，属于独立项目；RT-Thread 侧的协程完整性在契约中也标注为未验证。
-- **TimerScheduler 完整移植**：`include/coact/timer.hpp:48` 无条件包含 `<pthread.h>`，`:493` 使用 `std::mutex`，线程路径使用 `pthread_create`。FreeRTOS 上需要锁/线程策略抽象，约 2–3 人天。
-- **diag 日志后端**：`log_rtthread.hpp/.cpp` 是 RT-Thread 专用；FreeRTOS 后端约 300 行、1–2 人天。
+- **TimerScheduler 完整移植**：`include/coact/timer.hpp:48` 无条件包含 `<pthread.h>`，`:493` 使用 `std::mutex`，线程路径使用 `pthread_create`。FreeRTOS 上需要锁/线程策略抽象。
+- **diag 日志后端**：`log_rtthread.hpp/.cpp` 是 RT-Thread 专用；FreeRTOS 需要独立的后端实现。
 - **SMP**：`configNUMBER_OF_CORES > 1` 直接 `#error`，与现有 `pal::RtThread` 的单核约束一致。
 - **Cortex-M0/M0+ 不支持**：`staging.hpp:211` 静态断言 `std::atomic<bool>::is_always_lock_free`，`spsc_ring.hpp:61` 静态断言 `std::atomic<uint16_t>::is_always_lock_free`。ARMv6-M 没有字节/半字独占访问指令，这两个断言在 M0/M0+ 上通常直接失败。把字段改成 32 位原子在 ARMv6-M 上可能可行，但这是对 `staging` / `SpscRing` 的核心改动，需要重新验证内存序、ABI、单核 profile 和工具链行为，不能作为本 PAL 移植的配置项。若产品目标确实是 M0/M0+，应另立内核兼容性项目，重新评估原子、临界区和 SpscRing。
 
-## 12. 待确认事项
+## 11. 待确认事项
 
 1. 目标芯片是 Cortex-M3/M4/M7 中的哪一个，以及使用哪个 FreeRTOS 官方端口或厂商端口。若目标为 M0/M0+，本方案不适用，需另立项。
 2. 产品是否允许 `configSUPPORT_DYNAMIC_ALLOCATION=0`，以及 BSP/中间件是否依赖动态分配。
@@ -502,7 +467,7 @@ int main()
 4. 是否接受把 `RttSingleCoreProfile` 重命名为 `SingleCoreProfile`（保留旧名别名）。
 5. 板级验证资源：是否有真实目标板或 QEMU 环境；CI 是否允许引入 FreeRTOS-Kernel 源码。
 
-## 13. 实现状态与验证
+## 12. 实现状态与验证
 
 已落地文件：
 
@@ -527,9 +492,9 @@ int main()
 
 - host stub 不按优先级调度，不产生真实 tick 中断，ISR 是同步调用的；它只能证明 PAL 的协议与控件选择，不能替代 P3 板上验证。
 - Renode 夹具使用 CM3 端口 + 真实内核，已覆盖真实链接、SysTick 与 TIM2 中断；仍不覆盖 CM4F/FPU 端口、厂商 BSP、`xPortIsInsideInterrupt` 在目标端口的可见性、tickless/低功耗、栈水位与 24h 长稳。
-- timer、diag、coro 按第 11 节不纳入本次实现。
+- timer、diag、coro 按第 10 节不纳入本次实现。
 
-### 13.1 安全契约与故障处置矩阵
+### 12.1 安全契约与故障处置矩阵
 
 安全状态由板级定义：PAL 不掌握输出，也不把 Breaker 的 `Safe` 当成硬件安全状态。默认安全动作是**系统级复位循环**，由 BSP 在复位前把执行器置安全；对“必须继续运行”的故障只允许软件降级。
 
@@ -546,7 +511,7 @@ int main()
 
 不允许的处置：断言后继续执行、栈溢出后返回、Breaker 置 `Safe` 就宣称硬件已安全、用软件预算终止不返回的处理函数。
 
-### 13.2 AUTOSAR 风格钩子
+### 12.2 AUTOSAR 风格钩子
 
 coact 核心不提供 `ErrorHook` / `ProtectionHook` / `PanicHook`。需要单一入口的产品在 BSP
 适配层实现 `PalHooks`，示例见 `examples/pal_hooks_demo.cpp`：
@@ -567,7 +532,7 @@ coact 核心不提供 `ErrorHook` / `ProtectionHook` / `PanicHook`。需要单�
 适配层只增加重入计数并返回最小安全处置路径，不再递归调用同一组钩子。
 首故障锁存和重入状态属于 BSP，不进入 coact 核心。
 
-## 14. 参考
+## 13. 参考
 
 - coact PAL 契约：`include/coact/pal.hpp`
 - RT-Thread PAL 蓝本：`include/coact/pal_rtthread.hpp`、`src/core/pal_rtthread.cpp`

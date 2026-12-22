@@ -11,9 +11,10 @@ coact 是一个跑在单核 MCU 上的 C++17 事件框架：任务和中断把�
 **第一次接触，想知道这是什么、为什么用：**
 
 1. [../README_zh.md](../README_zh.md)：项目全貌和快速开始。
-2. [blogs/16-why-use-coact.md](blogs/16-why-use-coact.md)：它解决什么问题，代价是什么。
-3. [why_cpp17_embedded_zh.md](why_cpp17_embedded_zh.md)：MCU 上为什么敢用 C++17。
-4. [example_isp_pipeline_design_zh.md](example_isp_pipeline_design_zh.md)：一个完整示例怎么组织业务、怎么处理故障。
+2. [coact_hld_zh.md](coact_hld_zh.md)：概要设计，总体架构、事件生命周期与可靠性设计。
+3. [blogs/16-why-use-coact.md](blogs/16-why-use-coact.md)：它解决什么问题，代价是什么。
+4. [why_cpp17_embedded_zh.md](why_cpp17_embedded_zh.md)：MCU 上为什么敢用 C++17。
+5. [example_isp_pipeline_design_zh.md](example_isp_pipeline_design_zh.md)：一个完整示例怎么组织业务、怎么处理故障。
 
 **评估要不要在项目里采用：**
 
@@ -24,10 +25,11 @@ coact 是一个跑在单核 MCU 上的 C++17 事件框架：任务和中断把�
 
 **准备写代码或移植平台：**
 
-1. [interface_contract.md](interface_contract.md)：模块边界、公开签名、所有权规则。
-2. [cpp_coding_conventions_zh.md](cpp_coding_conventions_zh.md)：编码约定与禁用设施。
-3. [design_freertos_pal_zh.md](design_freertos_pal_zh.md)：FreeRTOS 平台层设计。
-4. [design_nand_shared_access_zh.md](design_nand_shared_access_zh.md)：多模块共享 NAND 的访问设计。
+1. [coact_hld_zh.md](coact_hld_zh.md)：概要设计，先建立架构全貌。
+2. [interface_contract.md](interface_contract.md)：模块边界、公开签名、所有权规则。
+3. [cpp_coding_conventions_zh.md](cpp_coding_conventions_zh.md)：编码约定与禁用设施。
+4. [design_freertos_pal_zh.md](design_freertos_pal_zh.md)：FreeRTOS 平台层设计。
+5. [design_nand_shared_access_zh.md](design_nand_shared_access_zh.md)：多模块共享 NAND 的访问设计。
 
 ## 术语速查
 
@@ -54,6 +56,7 @@ coact 是一个跑在单核 MCU 上的 C++17 事件框架：任务和中断把�
 | [cpp17_necessity_zh.md](cpp17_necessity_zh.md) | C++17 与 C 的能力差异、成本与使用边界，含术语表 |
 | [coact_value_assessment_zh.md](coact_value_assessment_zh.md) | 组件价值评估：值不值、适合谁 |
 | [coact_freertos_footprint_zh.md](coact_freertos_footprint_zh.md) | FreeRTOS 目标上的体积与 RAM 实测 |
+| [coact_hld_zh.md](coact_hld_zh.md) | 概要设计：总体架构、事件生命周期、可靠性与监督链 |
 | [interface_contract.md](interface_contract.md) | 接口契约：模块边界、签名、语义、不变量 |
 | [cpp_coding_conventions_zh.md](cpp_coding_conventions_zh.md) | C++ 编码约定 |
 | [coact-safety-hardening-design.md](coact-safety-hardening-design.md) | 安全加固设计 |
